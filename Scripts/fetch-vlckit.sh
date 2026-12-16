@@ -36,6 +36,14 @@ mkdir -p "$DEST"
 cp -R "$SRC/VLCKit.xcframework" "$DEST/"
 cp "$SRC/COPYING.txt" "$DEST/"                 # LGPL 2.1 text (shipped with the app)
 rm -rf "$DEST/VLCKit.xcframework/macos-arm64_x86_64/dSYMs"   # 300+ MB of debug symbols
+# Newer SwiftPM (6.x) fails the build if an xcframework's DebugSymbolsPath points at a missing
+# folder, so drop that key from every library entry now that the dSYMs are gone.
+PLIST="$DEST/VLCKit.xcframework/Info.plist"
+i=0
+while /usr/libexec/PlistBuddy -c "Print :AvailableLibraries:$i" "$PLIST" >/dev/null 2>&1; do
+  /usr/libexec/PlistBuddy -c "Delete :AvailableLibraries:$i:DebugSymbolsPath" "$PLIST" 2>/dev/null || true
+  i=$((i + 1))
+done
 
 echo "==> installed $DEST/VLCKit.xcframework"
 echo "    archs: $(lipo -archs "$DEST/VLCKit.xcframework/macos-arm64_x86_64/VLCKit.framework/VLCKit")"
