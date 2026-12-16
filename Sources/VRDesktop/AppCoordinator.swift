@@ -1795,7 +1795,33 @@ final class AppCoordinator: ObservableObject {
                 applyMirror(for: config)
             }
         }
+        // macOS may also restore a remembered glasses→physical mirror when our virtual displays
+        // appear; the glasses must stay an extended display for AR output.
+        unmirrorGlassesIfNeeded()
         refreshMirroringState()
+    }
+
+    /// If the AR output display is online but mirroring another display (or being mirrored onto),
+    /// break that mirror so it's an extended desktop again. Saved `.permanently` so macOS stops
+    /// restoring the mirrored arrangement for this display set. Returns true if it changed anything.
+    @discardableResult
+    func unmirrorGlassesIfNeeded() -> Bool {
+        let gid = glassesDisplayID
+        guard gid != 0 else { return false }
+        let online = Self.onlineDisplayIDs()
+        guard online.contains(gid) else { return false }
+        // Glasses as the mirror slave, or another (non-intentional) display mirroring the glasses.
+        let toBreak = online.filter { id in
+            (id == gid && CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay)
+                || (id != gid && CGDisplayMirrorsDisplay(id) == gid && !intentionalMirrors.contains(id))
+        }
+        guard !toBreak.isEmpty else { return false }
+        var configRef: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&configRef) == .success, let configRef else { return false }
+        for id in toBreak { CGConfigureDisplayMirrorOfDisplay(configRef, id, kCGNullDirectDisplay) }
+        CGCompleteDisplayConfiguration(configRef, .permanently)
+        refreshMirroringState()
+        return true
     }
 
     /// Break all mirroring so every display (glasses included) is an extended desktop.
@@ -3489,10 +3515,19 @@ final class AppCoordinator: ObservableObject {
     private func handleScreenChange() {
         guard arActive, glassesDisplayID != 0, !switchingDisplayMode else { return }
         guard !NSScreen.screens.contains(where: { Self.screenDisplayID($0) == glassesDisplayID }) else { return }
+        // Still plugged in but folded into a mirror set: macOS restored a remembered arrangement
+        // (e.g. glasses mirroring the main monitor) when our virtual displays appeared. A mirror
+        // slave has no NSScreen of its own, so this looks like an unplug — break the mirror instead.
+        if unmirrorGlassesIfNeeded() {
+            let gid = glassesDisplayID
+            DebugLog.shared.log("Output display \(gid) was re-mirrored by macOS — unmirrored")
+            return
+        }
         let missingID = glassesDisplayID
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, self.arActive, self.glassesDisplayID == missingID, !self.switchingDisplayMode else { return }
             if !NSScreen.screens.contains(where: { Self.screenDisplayID($0) == missingID }) {
+                if self.unmirrorGlassesIfNeeded() { return }
                 DebugLog.shared.log("Output display \(missingID) gone — stopping AR")
                 self.stopAR()
                 self.statusMessage = "Glasses disconnected — AR stopped"
