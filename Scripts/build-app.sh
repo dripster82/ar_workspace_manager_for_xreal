@@ -43,9 +43,20 @@ if [[ -n "${ARWM_ARCH:-}" ]]; then
   echo "==> building for arch: $ARWM_ARCH"
 fi
 
-swift build -c "$CONFIG" "${ARCH_FLAGS[@]}"
+# macOS 27's SwiftUI needs the macro plugins that only ship with full Xcode, so prefer Xcode.app
+# when the active developer dir is just the Command Line Tools (no global xcode-select change needed).
+if [[ -z "${DEVELOPER_DIR:-}" && "$(xcode-select -p 2>/dev/null)" == *CommandLineTools* \
+      && -d /Applications/Xcode.app/Contents/Developer ]]; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+  echo "==> using Xcode toolchain: $DEVELOPER_DIR"
+fi
+# Swift 6.4's default build engine resolves Package.swift's relative -I/-L flags from the wrong
+# directory; the classic "native" engine still handles them.
+BUILD_FLAGS=(-c "$CONFIG" --build-system native "${ARCH_FLAGS[@]}")
 
-BINDIR="$(swift build -c "$CONFIG" "${ARCH_FLAGS[@]}" --show-bin-path)"
+swift build "${BUILD_FLAGS[@]}"
+
+BINDIR="$(swift build "${BUILD_FLAGS[@]}" --show-bin-path)"
 BIN="$BINDIR/VRDesktop"
 HELPER_BIN="$BINDIR/VRDesktopHelper"
 APP="$ROOT/build/AR Workspace Manager.app"

@@ -54,6 +54,7 @@ public enum WorkspaceTemplate: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// A 1080p tile, curved toward the viewer by default (`autoCurveH`). Keeps the layout tables terse.
+    /// Yaw: positive = left (matches the renderer, the layout map and the OS display arrangement).
     private func tile(_ name: String, yaw: Double, pitch: Double = 0, dist: Double, scale: Double,
                       curved: Bool = true, placement: ScreenPlacement = .anchored,
                       hiDPI: Bool = true, w: Int = 1920, h: Int = 1080) -> VirtualScreenConfig {
@@ -74,18 +75,18 @@ public enum WorkspaceTemplate: String, CaseIterable, Identifiable, Sendable {
             // small gap between tiles (NOT the overlap the earlier 0.85/±15° values produced — the
             // 2D layout map can't show angular size, so overlap only appears in the headset).
             return [
-                tile("Top-Left",     yaw: -20, pitch:  12, dist: 1.4, scale: 0.62),
-                tile("Top-Right",    yaw:  20, pitch:  12, dist: 1.4, scale: 0.62),
-                tile("Bottom-Left",  yaw: -20, pitch: -12, dist: 1.4, scale: 0.62),
-                tile("Bottom-Right", yaw:  20, pitch: -12, dist: 1.4, scale: 0.62),
+                tile("Top-Left",     yaw:  20, pitch:  12, dist: 1.4, scale: 0.62),
+                tile("Top-Right",    yaw: -20, pitch:  12, dist: 1.4, scale: 0.62),
+                tile("Bottom-Left",  yaw:  20, pitch: -12, dist: 1.4, scale: 0.62),
+                tile("Bottom-Right", yaw: -20, pitch: -12, dist: 1.4, scale: 0.62),
             ]
 
         case .tripleCurved:
             // ±48° butts the ~49°-wide screens edge-to-edge into one ~146° curved wall.
             return [
                 tile("Center", yaw:   0, dist: 1.5, scale: 0.85),
-                tile("Left",   yaw: -48, dist: 1.5, scale: 0.85),
-                tile("Right",  yaw:  48, dist: 1.5, scale: 0.85),
+                tile("Left",   yaw:  48, dist: 1.5, scale: 0.85),
+                tile("Right",  yaw: -48, dist: 1.5, scale: 0.85),
             ]
 
         case .stackedDuo:
@@ -102,8 +103,8 @@ public enum WorkspaceTemplate: String, CaseIterable, Identifiable, Sendable {
             // clear Main. ±54° leaves a small gap (±42° overlapped Main by ~11° in the headset).
             return [
                 tile("Main",  yaw:   0, pitch: 0, dist: 1.4, scale: 1.00),
-                tile("Left",  yaw: -54, pitch: 2, dist: 1.5, scale: 0.80),
-                tile("Right", yaw:  54, pitch: 2, dist: 1.5, scale: 0.80),
+                tile("Left",  yaw:  54, pitch: 2, dist: 1.5, scale: 0.80),
+                tile("Right", yaw: -54, pitch: 2, dist: 1.5, scale: 0.80),
             ]
 
         case .theater:

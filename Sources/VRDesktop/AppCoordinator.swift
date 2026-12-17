@@ -1795,7 +1795,33 @@ final class AppCoordinator: ObservableObject {
                 applyMirror(for: config)
             }
         }
+        // macOS may also restore a remembered glasses→physical mirror when our virtual displays
+        // appear; the glasses must stay an extended display for AR output.
+        unmirrorGlassesIfNeeded()
         refreshMirroringState()
+    }
+
+    /// If the AR output display is online but mirroring another display (or being mirrored onto),
+    /// break that mirror so it's an extended desktop again. Saved `.permanently` so macOS stops
+    /// restoring the mirrored arrangement for this display set. Returns true if it changed anything.
+    @discardableResult
+    func unmirrorGlassesIfNeeded() -> Bool {
+        let gid = glassesDisplayID
+        guard gid != 0 else { return false }
+        let online = Self.onlineDisplayIDs()
+        guard online.contains(gid) else { return false }
+        // Glasses as the mirror slave, or another (non-intentional) display mirroring the glasses.
+        let toBreak = online.filter { id in
+            (id == gid && CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay)
+                || (id != gid && CGDisplayMirrorsDisplay(id) == gid && !intentionalMirrors.contains(id))
+        }
+        guard !toBreak.isEmpty else { return false }
+        var configRef: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&configRef) == .success, let configRef else { return false }
+        for id in toBreak { CGConfigureDisplayMirrorOfDisplay(configRef, id, kCGNullDirectDisplay) }
+        CGCompleteDisplayConfiguration(configRef, .permanently)
+        refreshMirroringState()
+        return true
     }
 
     /// Break all mirroring so every display (glasses included) is an extended desktop.
@@ -2899,7 +2925,10 @@ final class AppCoordinator: ObservableObject {
     private func computeArrangement(_ entries: [ArrangeEntry])
         -> (positions: [CGDirectDisplayID: (x: Int, y: Int)], signature: [String]) {
         guard !entries.isEmpty else { return ([:], []) }
-        let tol = 0.75, minOverlap = 0.5
+        // Screens within `tol` degrees of touching in the map are laid out edge-to-edge. Templates
+        // leave ~1–2° visual gaps between tiles; any pixel gap in the OS layout would strand the
+        // cursor (it can't cross empty space), so near-touching counts as touching.
+        let tol = 4.0, minOverlap = 0.5
 
         // Adjacency per pair, kinds from A's perspective: B is to A's Right/Left, or Down/Up.
         var adj: [[(to: Int, kind: Character)]] = Array(repeating: [], count: entries.count)
@@ -2924,6 +2953,8 @@ final class AppCoordinator: ObservableObject {
         let gV = entries.map(\.pxPerDegV).reduce(0, +) / Double(entries.count)
 
         var pos: [Int: (x: Int, y: Int)] = [:]
+        var comp: [Int: Int] = [:]   // connected-component index per entry
+        var compCount = 0
         var placedOrder: [Int] = []
         let roots = entries.indices.sorted { (entries[$0].bTop, entries[$0].aLeft)
                                            < (entries[$1].bTop, entries[$1].aLeft) }
@@ -2938,6 +2969,7 @@ final class AppCoordinator: ObservableObject {
                 firstRoot = root
                 pos[root] = (0, 0)
             }
+            comp[root] = compCount
             placedOrder.append(root)
             var queue = [root]
             while !queue.isEmpty {
@@ -2954,10 +2986,12 @@ final class AppCoordinator: ObservableObject {
                     case "D": pos[j] = (at.x + Int(((B.aLeft - A.aLeft) * pxH).rounded()), at.y + A.h)
                     default:  pos[j] = (at.x + Int(((B.aLeft - A.aLeft) * pxH).rounded()), at.y - B.h)
                     }
+                    comp[j] = comp[i]
                     placedOrder.append(j)
                     queue.append(j)
                 }
             }
+            compCount += 1
         }
 
         // Overlap nudge: adjacency placements are exact, but density mismatches can make
@@ -2979,6 +3013,57 @@ final class AppCoordinator: ObservableObject {
                 }
             }
             if !moved { break }
+        }
+
+        // Gap close: a component that touches nothing (e.g. the physical monitor placed well
+        // below a grid of virtual screens) would leave a pixel gap the cursor can't cross. Slide
+        // each later component, as a unit, the shortest distance that makes it share an edge with
+        // the components already fixed — without overlapping them.
+        if compCount > 1 {
+            var fixed = Set(entries.indices.filter { comp[$0] == 0 })
+            for c in 1..<compCount {
+                let members = entries.indices.filter { comp[$0] == c }
+                func touchesOrOverlaps(_ dx: Int, _ dy: Int) -> (touch: Bool, overlap: Bool) {
+                    var touch = false
+                    for i in members {
+                        guard let pi = pos[i] else { continue }
+                        let ix = pi.x + dx, iy = pi.y + dy, a = entries[i]
+                        for k in fixed {
+                            guard let pk = pos[k] else { continue }
+                            let b = entries[k]
+                            let ox = min(ix + a.w, pk.x + b.w) - max(ix, pk.x)
+                            let oy = min(iy + a.h, pk.y + b.h) - max(iy, pk.y)
+                            if ox > 0 && oy > 0 { return (touch, true) }
+                            if (ox > 0 && oy == 0) || (oy > 0 && ox == 0) { touch = true }
+                        }
+                    }
+                    return (touch, false)
+                }
+                if !touchesOrOverlaps(0, 0).touch {
+                    // Candidate shifts: close the vertical gap to any fixed display it overlaps
+                    // horizontally, or the horizontal gap to any it overlaps vertically.
+                    var shifts: [(dx: Int, dy: Int)] = []
+                    for i in members {
+                        guard let pi = pos[i] else { continue }
+                        let a = entries[i]
+                        for k in fixed {
+                            guard let pk = pos[k] else { continue }
+                            let b = entries[k]
+                            if min(pi.x + a.w, pk.x + b.w) > max(pi.x, pk.x) {
+                                shifts.append((0, pi.y >= pk.y + b.h ? (pk.y + b.h) - pi.y : pk.y - (pi.y + a.h)))
+                            }
+                            if min(pi.y + a.h, pk.y + b.h) > max(pi.y, pk.y) {
+                                shifts.append((pi.x >= pk.x + b.w ? (pk.x + b.w) - pi.x : pk.x - (pi.x + a.w), 0))
+                            }
+                        }
+                    }
+                    shifts.sort { abs($0.dx) + abs($0.dy) < abs($1.dx) + abs($1.dy) }
+                    if let s = shifts.first(where: { let r = touchesOrOverlaps($0.dx, $0.dy); return r.touch && !r.overlap }) {
+                        for i in members { if let p = pos[i] { pos[i] = (p.x + s.dx, p.y + s.dy) } }
+                    }
+                }
+                fixed.formUnion(members)
+            }
         }
 
         var positions: [CGDirectDisplayID: (x: Int, y: Int)] = [:]
@@ -3489,10 +3574,19 @@ final class AppCoordinator: ObservableObject {
     private func handleScreenChange() {
         guard arActive, glassesDisplayID != 0, !switchingDisplayMode else { return }
         guard !NSScreen.screens.contains(where: { Self.screenDisplayID($0) == glassesDisplayID }) else { return }
+        // Still plugged in but folded into a mirror set: macOS restored a remembered arrangement
+        // (e.g. glasses mirroring the main monitor) when our virtual displays appeared. A mirror
+        // slave has no NSScreen of its own, so this looks like an unplug — break the mirror instead.
+        if unmirrorGlassesIfNeeded() {
+            let gid = glassesDisplayID
+            DebugLog.shared.log("Output display \(gid) was re-mirrored by macOS — unmirrored")
+            return
+        }
         let missingID = glassesDisplayID
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, self.arActive, self.glassesDisplayID == missingID, !self.switchingDisplayMode else { return }
             if !NSScreen.screens.contains(where: { Self.screenDisplayID($0) == missingID }) {
+                if self.unmirrorGlassesIfNeeded() { return }
                 DebugLog.shared.log("Output display \(missingID) gone — stopping AR")
                 self.stopAR()
                 self.statusMessage = "Glasses disconnected — AR stopped"
